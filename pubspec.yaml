@@ -1,0 +1,25 @@
+name: soundwave_tamil
+description: SoundWave Tamil Music Streaming App (Offline Mock Data)
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  provider: ^6.1.2
+  just_audio: ^0.10.6
+  just_audio_background: ^0.0.1-beta.11
+  shared_preferences: ^2.5.6
+  file_picker: ^13.4.1
+  http: ^1.6.0
+  http_parser: ^4.1.2
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/gifs/
+dev_dependencies:
+  flutter_lints: ^6.0.0
