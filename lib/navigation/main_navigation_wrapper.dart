@@ -14,6 +14,8 @@ import '../super_admin/upload_song_screen.dart';
 import '../user/widgets/mini_player_widget.dart';
 import '../user/widgets/now_playing_modal.dart';
 import '../theme/app_colors.dart';
+import '../services/update_service.dart';
+import '../widgets/update_dialog.dart';
 
 const _green = AppColors.accent;
 
@@ -51,6 +53,13 @@ class _MainNavigationWrapperState extends State<MainNavigationWrapper> {
   void initState() {
     super.initState();
     _appState.addListener(_maybeOpenPlayer);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkForUpdate());
+  }
+
+  /// Once per launch: if a newer APK is on the server, offer it.
+  Future<void> _checkForUpdate() async {
+    final update = await UpdateService.checkOnLaunch();
+    if (update != null && mounted) await showUpdateDialog(context, update);
   }
 
   @override

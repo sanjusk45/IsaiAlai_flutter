@@ -47,6 +47,9 @@ class AppState extends ChangeNotifier {
     });
     _player.playbackEventStream.listen((_) {}, onError: (Object e, StackTrace st) {
       debugPrint('Playback stream error: $e');
+      // A song that had loaded broke mid-play (network drop, expired link):
+      // move on instead of stopping. Load failures are handled in _loadCurrent.
+      if (currentSong != null && _loadedSongId == currentSong!.id) _skipBrokenSong(_loadToken);
     });
   }
 
@@ -650,6 +653,10 @@ class AppState extends ChangeNotifier {
   int _loadToken = 0;
   bool _handlingCompletion = false;
 
+  /// Songs skipped in a row because they would not play (stops the queue
+  /// from spinning forever when the network is down).
+  int _failedInARow = 0;
+
   Song? get currentSong => (_queueIndex >= 0 && _queueIndex < _queue.length) ? _queue[_queueIndex] : null;
   bool get isPlaying => _player.playing;
   bool get isBuffering =>
@@ -844,15 +851,41 @@ class AppState extends ChangeNotifier {
       );
       if (token != _loadToken) return; // A newer track was requested meanwhile.
       _loadedSongId = song.id;
+      _failedInARow = 0;
       if (autoplay) _player.play();
       if (isNewPlay) {
         _addToRecent(song.id);
         _music.recordStream(song);
       }
     } catch (e) {
-      if (token == _loadToken) debugPrint('Playback error: $e');
+      if (token == _loadToken) {
+        debugPrint('Playback error: $e');
+        // Don't leave the player silent on a song that won't load.
+        if (autoplay && isNewPlay) _skipBrokenSong(token);
+      }
     }
     notifyListeners();
+  }
+
+  /// Moves to the next song after the current one failed to load or play.
+  Future<void> _skipBrokenSong(int token) async {
+    final maxSkips = min(_queue.length - 1, 5);
+    if (_failedInARow >= maxSkips) {
+      _failedInARow = 0; // give up; the user can press play again
+      notifyListeners();
+      return;
+    }
+    _failedInARow++;
+    await Future.delayed(const Duration(milliseconds: 800));
+    if (token != _loadToken) return; // the user picked another song meanwhile
+    if (_queueIndex < _queue.length - 1) {
+      _queueIndex++;
+    } else if (_repeatMode == PlaybackRepeat.all && _queue.isNotEmpty) {
+      _queueIndex = 0;
+    } else {
+      return;
+    }
+    await _loadCurrent();
   }
 
   Future<void> _onTrackCompleted() async {
@@ -868,11 +901,15 @@ class AppState extends ChangeNotifier {
       if (_repeatMode == PlaybackRepeat.one) {
         await seekTo(Duration.zero);
         _player.play();
-      } else if (_queueIndex < _queue.length - 1) {
-        _queueIndex++;
-        await _loadCurrent();
-      } else if (_repeatMode == PlaybackRepeat.all && _queue.isNotEmpty) {
-        _queueIndex = 0;
+        return;
+      }
+      final hasNext = _queueIndex < _queue.length - 1 || (_repeatMode == PlaybackRepeat.all && _queue.isNotEmpty);
+      if (hasNext) {
+        // After a song ends the player still reports "playing", which makes
+        // play() a no-op on some devices. Pause first so the next song's
+        // play request is really sent.
+        await _player.pause();
+        _queueIndex = _queueIndex < _queue.length - 1 ? _queueIndex + 1 : 0;
         await _loadCurrent();
       } else {
         await _player.pause();

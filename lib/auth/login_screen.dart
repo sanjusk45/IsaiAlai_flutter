@@ -6,6 +6,7 @@ import 'auth_widgets.dart';
 import 'forgot_password_screen.dart';
 import 'signup_screen.dart';
 import '../theme/app_colors.dart';
+import '../widgets/powered_by.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -122,6 +123,8 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                       ],
                     ),
+                    const SizedBox(height: 28),
+                    const PoweredBy(),
                   ],
                 ),
               ),

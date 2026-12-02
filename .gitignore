@@ -77,3 +77,6 @@ xcuserdata/
 # OS files
 Thumbs.db
 desktop.ini
+
+# Built APKs (large binaries)
+/release_apks/

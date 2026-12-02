@@ -4,6 +4,9 @@ import '../state/app_state.dart';
 import 'edit_profile_screen.dart';
 import 'widgets/now_playing_modal.dart' show formatDuration;
 import '../theme/app_colors.dart';
+import '../services/update_service.dart';
+import '../widgets/update_dialog.dart';
+import '../widgets/powered_by.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -128,6 +131,7 @@ class SettingsScreen extends StatelessWidget {
               }
             },
           ),
+          if (UpdateService.isSupported) const _CheckForUpdatesTile(),
           const Divider(color: AppColors.text12),
           ListTile(
             leading: Icon(Icons.logout, color: Color(0xFFE53935)),
@@ -137,8 +141,59 @@ class SettingsScreen extends StatelessWidget {
               if (context.mounted) Navigator.pushNamedAndRemoveUntil(context, '/login', (_) => false);
             },
           ),
+          const SizedBox(height: 16),
+          const PoweredBy(),
+          const SizedBox(height: 24),
         ],
       ),
+    );
+  }
+}
+
+/// Shows the installed version and checks the server for a newer APK.
+class _CheckForUpdatesTile extends StatefulWidget {
+  const _CheckForUpdatesTile();
+
+  @override
+  State<_CheckForUpdatesTile> createState() => _CheckForUpdatesTileState();
+}
+
+class _CheckForUpdatesTileState extends State<_CheckForUpdatesTile> {
+  String _version = '';
+  bool _checking = false;
+
+  @override
+  void initState() {
+    super.initState();
+    UpdateService.currentVersionLabel().then((v) {
+      if (mounted) setState(() => _version = v);
+    });
+  }
+
+  Future<void> _check() async {
+    setState(() => _checking = true);
+    final update = await UpdateService.check();
+    if (!mounted) return;
+    setState(() => _checking = false);
+    if (update != null) {
+      await showUpdateDialog(context, update);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(backgroundColor: AppColors.accent, content: Text('You have the latest version')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      leading: const Icon(Icons.system_update_alt_rounded),
+      title: const Text('Check for Updates'),
+      subtitle: Text(_version.isEmpty ? 'IsaiAlai' : 'IsaiAlai v$_version'),
+      trailing: _checking
+          ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.accent))
+          : null,
+      onTap: _checking ? null : _check,
     );
   }
 }
