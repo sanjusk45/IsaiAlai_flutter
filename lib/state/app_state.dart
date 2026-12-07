@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
+import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config/app_config.dart';
 import '../models/album.dart';
@@ -17,6 +20,7 @@ import '../models/playlist.dart';
 import '../models/report.dart';
 import '../models/search_results.dart';
 import '../models/song.dart';
+import '../models/spatial_settings.dart';
 import '../models/user_profile.dart';
 import '../models/user_role.dart';
 import '../services/auth_service.dart';
@@ -35,6 +39,7 @@ class AppState extends ChangeNotifier {
         _auth = authService ?? MockAuthService(),
         _storage = libraryStorage ?? SharedPrefsLibraryStorage() {
     _storage.attach(songLookup: songById, artistLookup: artistById);
+    _loadSpatialSettings();
     _player.playerStateStream.listen((s) {
       if (s.processingState == ProcessingState.completed) _onTrackCompleted();
       notifyListeners();
@@ -653,6 +658,12 @@ class AppState extends ChangeNotifier {
   int _loadToken = 0;
   bool _handlingCompletion = false;
 
+  // The load in progress, so a changed 8D setting can restart it.
+  bool _loading = false;
+  bool _loadAutoplay = true;
+  bool _loadIsNewPlay = true;
+  bool _loadedIs8d = false;
+
   /// Songs skipped in a row because they would not play (stops the queue
   /// from spinning forever when the network is down).
   int _failedInARow = 0;
@@ -709,21 +720,24 @@ class AppState extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------- 8D audio
-  /// Orbit presets: one full circle around the listener every N seconds.
-  static const Map<String, int> orbitSpeeds = {'slow': 12, 'normal': 8, 'fast': 4};
+  /// Orbit presets: seconds on each side.
+  static const Map<String, int> orbitSpeeds = SpatialSettings.speeds;
+  static const _spatialKey = 'spatial_8d_settings';
 
   bool _spatial8d = false;
-  String _orbitSpeed = 'normal';
+  SpatialSettings _spatial = const SpatialSettings();
+  Timer? _spatialReload;
 
   /// Where the current audio source starts in the song (8D streams start at
   /// the second they were opened from; normal files start at 0).
   Duration _streamOffset = Duration.zero;
 
   bool get spatial8d => _spatial8d;
-  String get orbitSpeed => _orbitSpeed;
+  String get orbitSpeed => _spatial.speed;
+  SpatialSettings get spatialSettings => _spatial;
 
   /// 8D needs the server (it processes the audio live with FFmpeg).
-  bool get spatial8dAvailable => !AppConfig.useMock;
+  bool get spatial8dAvailable => !AppConfig.useMock || AppConfig.hasApiOverride;
 
   bool _can8d(Song song) => _spatial8d && spatial8dAvailable && song.audioUrl.startsWith('http');
 
@@ -731,7 +745,11 @@ class AppState extends ChangeNotifier {
     if (!_can8d(song)) return Uri.parse(song.audioUrl);
     return Uri.parse('${AppConfig.apiBaseUrl}/api/audio/stream-8d').replace(queryParameters: {
       'url': song.audioUrl,
-      'speed': _orbitSpeed,
+      'speed': _spatial.speed,
+      'punch': _spatial.punch,
+      'vocal_center': '${_spatial.vocalCenter}',
+      'beat_sync': '${_spatial.beatSync}',
+      'surround': '${_spatial.surround}',
       'start': (start.inMilliseconds / 1000).toStringAsFixed(1),
     });
   }
@@ -749,17 +767,121 @@ class AppState extends ChangeNotifier {
     await playSong(song, queue: queue);
   }
 
-  Future<void> setOrbitSpeed(String speed) async {
-    if (!orbitSpeeds.containsKey(speed) || speed == _orbitSpeed) return;
-    _orbitSpeed = speed;
+  void setOrbitSpeed(String speed) {
+    if (orbitSpeeds.containsKey(speed)) updateSpatial(_spatial.copyWith(speed: speed));
+  }
+
+  /// Changes the 8D sound; if it is playing, carries on from the same second.
+  void updateSpatial(SpatialSettings settings) {
+    if (settings == _spatial) return;
+    _spatial = settings;
+    _saveSpatialSettings();
     notifyListeners();
-    if (_spatial8d) await _reloadAtCurrentPosition();
+    if (_spatial8d) _scheduleSpatialReload();
+  }
+
+  /// One-tap preset; also switches 8D on.
+  void applySpatialMood(SpatialMood mood) {
+    if (_spatial8d && mood.settings == _spatial) return;
+    _spatial8d = true;
+    _spatial = mood.settings;
+    _saveSpatialSettings();
+    notifyListeners();
+    _scheduleSpatialReload();
+  }
+
+  /// Waits a moment so several quick taps restart the audio only once.
+  void _scheduleSpatialReload() {
+    _spatialReload?.cancel();
+    _spatialReload = Timer(const Duration(milliseconds: 350), _reloadAtCurrentPosition);
+  }
+
+  Future<void> _saveSpatialSettings() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_spatialKey, jsonEncode(_spatial.toJson()));
+    } catch (_) {
+      // Storage unavailable: the choice lasts for this run only.
+    }
+  }
+
+  Future<void> _loadSpatialSettings() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_spatialKey);
+      if (raw == null) return;
+      _spatial = SpatialSettings.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+      notifyListeners();
+    } catch (_) {
+      // Unreadable: keep the defaults.
+    }
   }
 
   Future<void> _reloadAtCurrentPosition() async {
     final song = currentSong;
-    if (song == null || _loadedSongId != song.id) return;
-    await _loadCurrent(start: _currentPosition, autoplay: _player.playing, isNewPlay: false);
+    if (song == null) return;
+    if (_loadedSongId == song.id) {
+      await _loadCurrent(start: _currentPosition, autoplay: _player.playing, isNewPlay: false);
+    } else if (_loading) {
+      // Still loading with the old settings: start again with the new ones.
+      await _loadCurrent(start: _currentPosition, autoplay: _loadAutoplay, isNewPlay: _loadIsNewPlay);
+    }
+  }
+
+  // ---- Where the 8D sound is right now (for the orbit animation) ----
+  double _orbitHz = 1 / 16;
+  double _orbitOffset = 0;
+  double? _songBpm;
+  bool _findingBeat = false;
+
+  /// The song being heard is an 8D stream.
+  bool get is8dPlaying {
+    final song = currentSong;
+    return song != null && _loadedSongId == song.id && _loadedIs8d;
+  }
+
+  /// Turns around the listener: 0 = front, 0.25 = left, 0.5 = behind, 0.75 =
+  /// right. Same formula as the server (spatial_audio.build_filter).
+  double get orbitTurn {
+    final seconds = (_streamOffset + _player.position).inMilliseconds / 1000;
+    return ((seconds - _orbitOffset) * _orbitHz) % 1;
+  }
+
+  /// "118 BPM", "Finding the beat…"; null when Beat Sync isn't in use.
+  String? get beatSyncStatus {
+    if (!_spatial.beatSync || !_spatial8d || currentSong == null) return null;
+    if (_findingBeat) return 'Finding the beat…';
+    return _songBpm != null ? 'Synced · ${_songBpm!.round()} BPM' : 'No clear beat in this song';
+  }
+
+  /// Asks the server how it moves the sound for this song (Beat Sync changes
+  /// the speed to match the tempo).
+  Future<void> _refreshOrbit(Song song, int token) async {
+    _orbitHz = 1 / (2 * orbitSpeeds[_spatial.speed]!);
+    _orbitOffset = 0;
+    _songBpm = null;
+    _findingBeat = _spatial.beatSync;
+    if (!_spatial.beatSync) return;
+    try {
+      final uri = Uri.parse('${AppConfig.apiBaseUrl}/api/audio/8d-orbit').replace(queryParameters: {
+        'url': song.audioUrl,
+        'speed': _spatial.speed,
+        'beat_sync': 'true',
+      });
+      final res = await http.get(uri).timeout(const Duration(seconds: 40));
+      if (token != _loadToken) return;
+      if (res.statusCode == 200) {
+        final j = jsonDecode(res.body) as Map<String, dynamic>;
+        _orbitHz = (j['hz'] as num).toDouble();
+        _orbitOffset = (j['beat_offset'] as num).toDouble();
+        _songBpm = (j['bpm'] as num?)?.toDouble();
+      }
+    } catch (e) {
+      debugPrint('8D orbit info skipped: $e');
+    }
+    if (token != _loadToken) return;
+    _findingBeat = false;
+    notifyListeners();
   }
 
   List<Song> get queue => List.unmodifiable(_queue);
@@ -839,11 +961,21 @@ class AppState extends ChangeNotifier {
     if (song == null) return;
     final token = ++_loadToken;
     final stream8d = _can8d(song);
+    _loading = true;
+    _loadAutoplay = autoplay;
+    _loadIsNewPlay = isNewPlay;
+    if (stream8d) _refreshOrbit(song, token);
     _currentPosition = start;
     _streamOffset = stream8d ? start : Duration.zero;
     _loadedSongId = null;
     notifyListeners();
     try {
+      // just_audio_web keeps playing the first song it was given unless the
+      // player is shut down in between.
+      if (kIsWeb) {
+        await _player.stop();
+        if (token != _loadToken) return;
+      }
       await _player.setAudioSource(
         _buildSource(song, start: start),
         // The 8D stream already begins at [start]; normal files seek there.
@@ -851,6 +983,8 @@ class AppState extends ChangeNotifier {
       );
       if (token != _loadToken) return; // A newer track was requested meanwhile.
       _loadedSongId = song.id;
+      _loadedIs8d = stream8d;
+      _loading = false;
       _failedInARow = 0;
       if (autoplay) _player.play();
       if (isNewPlay) {
@@ -859,6 +993,7 @@ class AppState extends ChangeNotifier {
       }
     } catch (e) {
       if (token == _loadToken) {
+        _loading = false;
         debugPrint('Playback error: $e');
         // Don't leave the player silent on a song that won't load.
         if (autoplay && isNewPlay) _skipBrokenSong(token);
@@ -955,6 +1090,8 @@ class AppState extends ChangeNotifier {
   Future<void> closePlayer() async {
     cancelSleepTimer(notify: false);
     _loadToken++; // ignore any song still loading
+    _loading = false;
+    _spatialReload?.cancel();
     await _player.stop();
     _queue = [];
     _originalQueue = [];
@@ -1158,6 +1295,7 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _sleepTimer?.cancel();
+    _spatialReload?.cancel();
     _player.dispose();
     super.dispose();
   }

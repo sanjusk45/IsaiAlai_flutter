@@ -13,7 +13,9 @@ import 'arc_bars_progress.dart';
 import 'cover_image.dart';
 import 'mini_player_widget.dart'
     show LyricsLink, PinkPlayButton, TitleWithTimes;
+import 'orbit_dot.dart';
 import 'song_options_sheet.dart';
+import 'spatial_panel.dart';
 
 Future<void> showNowPlaying(BuildContext context) {
   return showModalBottomSheet<void>(
@@ -81,6 +83,16 @@ void _showPlayerMenu(BuildContext context, Song song) {
               title: Text(s.shuffleEnabled ? 'Shuffle: On' : 'Shuffle: Off'),
               onTap: s.toggleShuffle,
             ),
+            if (s.spatial8dAvailable)
+              ListTile(
+                leading: Icon(Icons.headphones_rounded,
+                    color: s.spatial8d ? playerPink : AppColors.text),
+                title: Text(s.spatial8d ? '8D Studio: On' : '8D Studio'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  showSpatialPanel(context);
+                },
+              ),
             ListTile(
               leading: const Icon(Icons.queue_music),
               title: const Text('Up Next (Queue)'),
@@ -357,7 +369,7 @@ class _PicturePlayer extends StatelessWidget {
             },
             child: LayoutBuilder(builder: (ctx, c) {
               final size = math.min(c.maxWidth - 12, 320.0);
-              return Container(
+              final cover = Container(
                 padding: const EdgeInsets.all(6),
                 decoration: BoxDecoration(
                   color: AppColors.glassStrong,
@@ -374,6 +386,14 @@ class _PicturePlayer extends StatelessWidget {
                     width: size,
                     height: size,
                     borderRadius: BorderRadius.circular(24)),
+              );
+              return Stack(
+                alignment: Alignment.center,
+                clipBehavior: Clip.none,
+                children: [
+                  cover,
+                  OrbitDot(radius: size / 2 + 4, square: true),
+                ],
               );
             }),
           ),
@@ -529,6 +549,11 @@ class _WavePlayerState extends State<_WavePlayer>
                         child: CoverImage(song.coverUrl,
                             width: art, height: art, circle: true),
                       ),
+                    ),
+                    Positioned(
+                      left: center.dx - art / 2 - 6,
+                      top: center.dy - art / 2 - 6,
+                      child: OrbitDot(radius: art / 2 + 6),
                     ),
                     Positioned(
                       left: math.max(0, center.dx - ring / 2 - 20),
@@ -906,6 +931,15 @@ class _SpatialAudioBar extends StatelessWidget {
                   ),
                 ),
               ),
+          IconButton(
+            tooltip: '8D Studio',
+            style: IconButton.styleFrom(
+                backgroundColor: AppColors.glassStrong,
+                side: const BorderSide(color: AppColors.glassBorder)),
+            icon:
+                const Icon(Icons.tune_rounded, size: 20, color: AppColors.text),
+            onPressed: () => showSpatialPanel(context),
+          ),
         ],
       ),
     );

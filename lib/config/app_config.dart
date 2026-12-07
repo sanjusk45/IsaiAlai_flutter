@@ -14,6 +14,10 @@ class AppConfig {
   /// emulator reaches this computer at http://10.0.2.2:8000.)
   static const String _apiBaseUrl = String.fromEnvironment('API_BASE_URL');
 
+  /// A server was chosen at build time, so server features (8D) can be tried
+  /// together with demo data.
+  static bool get hasApiOverride => _apiBaseUrl.isNotEmpty;
+
   /// The IsaiAlai API the app talks to.
   static String get apiBaseUrl {
     final url = _apiBaseUrl.isNotEmpty ? _apiBaseUrl : _backendBaseUrl;
