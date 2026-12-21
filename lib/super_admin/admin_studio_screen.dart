@@ -6,6 +6,7 @@ import 'album_playlist_curator_screen.dart';
 import 'artist_genre_manager_screen.dart';
 import 'catalog_manager_screen.dart';
 import 'dashboard_overview_screen.dart';
+import 'download_gallery_screen.dart';
 import 'movies_manager_screen.dart';
 import 'reports_scan_logs_screen.dart';
 import 'user_management_screen.dart';
@@ -37,6 +38,7 @@ class _AdminStudioScreenState extends State<AdminStudioScreen> {
     _Section('Movies', Icons.movie_outlined, MoviesManagerScreen()),
     _Section('Users', Icons.people_outline, UserManagementScreen()),
     _Section('Reports', Icons.flag_outlined, ReportsScanLogsScreen()),
+    _Section('Downloads', Icons.download_for_offline_outlined, DownloadGalleryScreen()),
   ];
 
   int _index = 0;

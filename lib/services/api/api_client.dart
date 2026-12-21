@@ -200,6 +200,34 @@ class ApiClient {
     return parts.length == 2 ? MediaType(parts[0], parts[1]) : null;
   }
 
+  /// GET whose body is read piece by piece (big files such as the admin MP3
+  /// downloads). Signed in, with one refresh-and-retry like the other calls.
+  /// The caller must read or cancel the stream.
+  Future<http.StreamedResponse> getStream(String path, {Map<String, dynamic>? query}) async {
+    await _loadTokens();
+    Future<http.StreamedResponse> open() {
+      final req = http.Request('GET', uri(path, query))..headers.addAll(_headers(json: false));
+      return _http.send(req);
+    }
+
+    http.StreamedResponse res;
+    try {
+      res = await open();
+      if (res.statusCode == 401 && _refresh != null) {
+        await res.stream.drain<void>();
+        if (await _refreshTokens()) res = await open();
+      }
+    } on ApiException {
+      rethrow;
+    } catch (e) {
+      throw ApiException(0, 'Cannot reach the server. Check your connection.');
+    }
+    if (res.statusCode >= 400) {
+      throw ApiException(res.statusCode, _detail(await http.Response.fromStream(res)));
+    }
+    return res;
+  }
+
   /// Raw GET for reading picked files (blob: URLs on web).
   Future<Uint8List> fetchBytes(String url) async {
     final res = await _http.get(Uri.parse(url));
